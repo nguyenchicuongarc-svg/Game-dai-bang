@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="mobile-web-app-capable" content="yes">
+    <link rel="apple-touch-icon" href="https://emoji.cdn.com/s/12.0/apple/1f985.png">
+    <title>Cường trên bầu trời: Chạm Trán</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Roboto:wght@700&display=swap');
+
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #333;
+            font-family: 'Roboto', sans-serif;
+            touch-action: none; /* Quan trọng cho game mobile */
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+        }
+
+        /* Giao diện người dùng (UI) */
+        #ui-layer {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+            z-index: 10;
+        }
+
+        .title {
+            font-size: clamp(30px, 8vw, 60px);
+            color: #FFD700;
+            text-shadow: 3px 3px 0 #000, -1px -1px 0 #000;
+            margin-bottom: 20px;
+            animation: float 3s ease-in-out infinite;
+        }
+
+        .instruction {
+            color: white;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 15px 30px;
+            border-radius: 50px;
+            border: 2px solid #fff;
+            font-size: 16px;
+            line-height: 1.5;
+        }
+
+        .blink { animation: blink 1s infinite; }
+
+        #score-board {
+            position: absolute;
+            top: 20px; left: 20px;
+            color: #FFF;
+            font-size: 24px;
+            font-weight: bold;
+            text-shadow: 2px 2px 4px #000;
+            z-index: 5;
+        }
+
+        /* Hiệu ứng */
+        @keyframes float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-10px); } }
+        @keyframes blink { 50% { opacity: 0.5; } }
+    </style>
+</head>
+<body>
+
+    <div id="score-board">ĐIỂM: 0</div>
+    
+    <div id="ui-layer">
+        <div id="start-screen">
+            <h1 class="title">ĐẠI BÀNG<br>vs<br>QUY AIR</h1>
+            <div class="instruction blink">CHẠM VÀO MÀN HÌNH ĐỂ BAY</div>
+            <p style="color: #ddd; margin-top: 10px; font-size: 14px;">(Giữ để bay lên - Thả để lướt xuống)</p>
+        </div>
+        <div id="game-over-screen" style="display: none;">
+            <h1 class="title" style="color: #ff4444;">GAME OVER</h1>
+            <h2 style="color: white; font-size: 30px; margin: 10px 0;">Điểm: <span id="final-score">0</span></h2>
+            <div class="instruction blink">CHẠM ĐỂ CHƠI LẠI</div>
+        </div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+<script>
+    /** CẤU HÌNH GAME **/
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    
+    // UI Elements
+    const uiStart = document.getElementById('start-screen');
+    const uiGameOver = document.getElementById('game-over-screen');
+    const scoreEl = document.getElementById('score-board');
+    const finalScoreEl = document.getElementById('final-score');
+
+    // Game Variables
+    let width, height;
+    let frames = 0;
+    let score = 0;
+    let gameSpeed = 3; // Tốc độ nền
+    let state = 'START'; // START, PLAYING, GAMEOVER
+    let clouds = [];
+
+    // --- ÂM THANH (Web Audio API) ---
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    const actx = new AudioContext();
+
+    function beep(freq, type, duration, vol=0.1) {
+        if (actx.state === 'suspended') actx.resume();
+        const osc = actx.createOscillator();
+        const gain = actx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, actx.currentTime);
+        gain.gain.setValueAtTime(vol, actx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, actx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(actx.destination);
+        osc.start();
+        osc.stop(actx.currentTime + duration);
+    }
+
+    const sfx = {
+        flap: () => beep(150, 'sine', 0.15, 0.1),
+        score: () => beep(600, 'triangle', 0.1, 0.05),
+        crash: () => beep(80, 'sawtooth', 0.6, 0.3)
+    };
+
+    // --- QUẢN LÝ KÍCH THƯỚC ---
+    function resize() {
+        width = canvas.width = window.innerWidth;
+        height = canvas.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // --- CÁC ĐỐI TƯỢNG TRONG GAME ---
+
+    // 1. Nền Thành Phố (Parallax)
+    const city = {
+        buildings: [],
+        init: function() {
+            this.buildings = [];
+            let x = 0;
+            while(x < width * 2) {
+                this.addBuilding(x);
+                x += 50 + Math.random() * 50;
+            }
+        },
+        addBuilding: function(x) {
+            const h = 50 + Math.random() * (height * 0.4);
+            const w = 40 + Math.random() * 60;
+            // Màu sắc ngẫu nhiên kiểu tòa nhà tối
+            const c = `hsl(220, 20%, ${15 + Math.random() * 10}%)`;
+            this.buildings.push({x, w, h, c, windows: Math.random() > 0.5});
+        },
+        update: function() {
+            this.buildings.forEach(b => {
+                b.x -= gameSpeed * 0.5; // Di chuyển chậm hơn tiền cảnh
+            });
+            // Xóa nhà cũ, thêm nhà mới
+            if (this.buildings[0].x + this.buildings[0].w < 0) {
+                this.buildings.shift();
+                const lastB = this.buildings[this.buildings.length - 1];
+                this.addBuilding(lastB.x + lastB.w);
+            }
+        },
+        draw: function() {
+            // Bầu trời
+            let grad = ctx.createLinearGradient(0, 0, 0, height);
+            grad.addColorStop(0, "#4facfe");
+            grad.addColorStop(1, "#00f2fe");
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, width, height);
+
+            // Mây (Trang trí)
+            ctx.fillStyle = "rgba(255, 255, 255, 0.4)";
+            clouds.forEach(c => {
+                ctx.beginPath();
+                ctx.arc(c.x, c.y, c.r, 0, Math.PI*2);
+                ctx.fill();
+                c.x -= gameSpeed * 0.2;
+                if(c.x < -50) c.x = width + 50;
+            });
+
+            // Vẽ tòa nhà
+            this.buildings.forEach(b => {
+                ctx.fillStyle = b.c;
+                ctx.fillRect(b.x, height - b.h, b.w, b.h);
+                
+                // Vẽ cửa sổ sáng đèn
+                if (b.windows) {
+                    ctx.fillStyle = "rgba(255, 255, 0, 0.3)";
+                    for(let i=10; i<b.w-10; i+=15) {
+                        for(let j=10; j<b.h-10; j+=20) {
+                            if(Math.random()>0.2) ctx.fillRect(b.x + i, height - b.h + j, 8, 12);
+                        }
+                    }
+                }
+            });
+        }
+    };
+
+    // Khởi tạo mây
+    for(let i=0; i<5; i++) clouds.push({x: Math.random()*width, y: Math.random()*height/2, r: 30+Math.random()*30});
+
+
+    // 2. Đại Bàng (Player)
+    const eagle = {
+        x: 0, 
+        y: 0,
+        radius: 20,
+        velY: 0,
+        gravity: 0.25,
+        lift: -0.5, // Lực đẩy lên khi chạm
+        
+        reset: function() {
+            this.x = width * 0.2; // Vị trí cố định bên trái (20% màn hình)
+            this.y = height / 2;
+            this.velY = 0;
+        },
+
+        update: function(isHolding) {
+            // Vật lý bay
+            if (isHolding) {
+                this.velY += this.lift; // Bay lên
+                if (frames % 8 === 0) sfx.flap(); // Âm thanh cánh
+            } else {
+                this.velY += this.gravity; // Rơi xuống
+            }
+            
+            // Giới hạn tốc độ rơi/bay
+            this.velY = Math.max(-7, Math.min(this.velY, 8));
+            
+            this.y += this.velY;
+
+            // Chạm đất hoặc nóc
+            if (this.y > height - 20 || this.y < 20) return true; // Chết
+            return false;
+        },
+
+        draw: function() {
+            ctx.save();
+            ctx.translate(this.x, this.y);
+            // Nghiêng theo hướng bay
+            let angle = Math.min(Math.PI / 4, Math.max(-Math.PI / 4, (this.velY * 0.1)));
+            ctx.rotate(angle);
+            
+            // Lật đại bàng để nhìn sang phải (Emoji mặc định thường nhìn sang trái)
+            ctx.scale(-1, 1); 
+            
+            ctx.font = "40px Arial";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText("🦅", 0, 0);
+            ctx.restore();
+        }
+    };
+
+    // 3. Máy Bay Địch (Quy Air)
+    let planes = [];
+    class Plane {
+        constructor() {
+            this.x = width + 50;
+            // Xuất hiện ngẫu nhiên từ trên xuống dưới (trừ phần quá thấp)
+            this.y = Math.random() * (height - 150) + 50;
+            this.w = 50; 
+            this.h = 30;
+            // Tốc độ mỗi máy bay khác nhau để tạo sự "tự do"
+            this.speed = gameSpeed + 2 + Math.random() * 3; 
+            this.passed = false;
+        }
+
+        update() {
+            this.x -= this.speed;
+        }
+
+        draw() {
+            ctx.save();
+            ctx.translate(this.x, this.y);
+            
+            // Vẽ máy bay (Emoji máy bay thường hướng lên trên, cần xoay)
+            // Ta dùng scale(-1, 1) để lật ngang nếu emoji hướng phải
+            // Hoặc xoay. Emoji ✈️ thường hướng 45 độ lên phải.
+            // Để bay sang trái, ta lật nó.
+            ctx.scale(-1, 1); 
+            ctx.rotate(-Math.PI / 4); // Chỉnh lại cho nằm ngang
+
+            ctx.font = "40px Arial";
+            ctx.fillText("✈️", 0, 0);
+            ctx.restore();
+
+            // Vẽ chữ Quy Air trên đầu máy bay
+            ctx.fillStyle = "#ffdddd";
+            ctx.font = "bold 12px sans-serif";
+            ctx.textAlign = "center";
+            ctx.fillText("Quy Air", this.x, this.y - 20);
+        }
+    }
+
+    // --- ĐIỀU KHIỂN ---
+    let isTouching = false;
+
+    function handleInputStart(e) {
+        if (e.type === 'touchstart') e.preventDefault();
+        
+        if (state === 'START' || state === 'GAMEOVER') {
+            startGame();
+        } else {
+            isTouching = true;
+        }
+    }
+
+    function handleInputEnd(e) {
+        if (e.type === 'touchend') e.preventDefault();
+        isTouching = false;
+    }
+
+    // Hỗ trợ cả chuột và cảm ứng
+    window.addEventListener('mousedown', handleInputStart);
+    window.addEventListener('touchstart', handleInputStart, {passive: false});
+    window.addEventListener('mouseup', handleInputEnd);
+    window.addEventListener('touchend', handleInputEnd);
+
+
+    // --- LOGIC GAME LOOP ---
+    function startGame() {
+        state = 'PLAYING';
+        score = 0;
+        frames = 0;
+        gameSpeed = 3;
+        planes = [];
+        city.init();
+        eagle.reset();
+        
+        uiStart.style.display = 'none';
+        uiGameOver.style.display = 'none';
+        scoreEl.innerText = "ĐIỂM: 0";
+        
+        loop();
+    }
+
+    function gameOver() {
+        state = 'GAMEOVER';
+        sfx.crash();
+        uiGameOver.style.display = 'block';
+        finalScoreEl.innerText = score;
+    }
+
+    function loop() {
+        if (state !== 'PLAYING') return;
+
+        // 1. Xóa và vẽ nền
+        ctx.clearRect(0, 0, width, height);
+        
+        // Tăng độ khó theo thời gian
+        frames++;
+        if (frames % 600 === 0) gameSpeed += 0.5;
+
+        // 2. Cập nhật đối tượng
+        city.update();
+        city.draw();
+
+        // 3. Xử lý máy bay
+        // Spawn máy bay: Tần suất ngẫu nhiên hơn
+        if (frames % Math.floor(100 - Math.min(50, score)) === 0) {
+            planes.push(new Plane());
+        }
+
+        for (let i = 0; i < planes.length; i++) {
+            let p = planes[i];
+            p.update();
+            p.draw();
+
+            // Kiểm tra va chạm (Dạng hình tròn đè lên hình chữ nhật để mượt hơn)
+            // Hitbox đại bàng nhỏ hơn hình vẽ 1 chút để "tha" cho người chơi
+            let dx = Math.abs(eagle.x - p.x);
+            let dy = Math.abs(eagle.y - p.y);
+            
+            // Khoảng cách va chạm ~ 30px
+            if (dx < 30 && dy < 25) {
+                gameOver();
+                return; // Dừng loop ngay
+            }
+
+            // Ghi điểm
+            if (p.x < eagle.x && !p.passed) {
+                score++;
+                p.passed = true;
+                scoreEl.innerText = "ĐIỂM: " + score;
+                sfx.score();
+            }
+
+            // Xóa máy bay ra khỏi màn hình
+            if (p.x < -50) {
+                planes.splice(i, 1);
+                i--;
+            }
+        }
+
+        // 4. Xử lý đại bàng
+        if (eagle.update(isTouching)) {
+            gameOver();
+            return;
+        }
+        eagle.draw();
+
+        requestAnimationFrame(loop);
+    }
+
+    // Vẽ frame đầu tiên để làm hình nền chờ
+    resize();
+    city.init();
+    city.draw();
+
+</script>
+</body>
+</html>
